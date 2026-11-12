@@ -4,10 +4,35 @@ import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 import { cn } from "@/react-app/lib/utils"
 import { Check, ChevronRight } from "lucide-react"
 
+const DropdownOpenContext = React.createContext<{ open: boolean; setOpen: (open: boolean) => void } | null>(null)
+
+/**
+ * O Radix abre o menu no `pointerdown`, inclusive em toque: ao começar a rolar uma lista com o dedo em cima de um
+ * "⋯", o menu abria sem querer. Por isso o estado de aberto fica aqui: o mouse segue como sempre, e toque/caneta
+ * só abrem no `click` (que o navegador não dispara quando o gesto virou rolagem). Ver DropdownMenuTrigger.
+ */
 function DropdownMenu({
+  open: openProp,
+  defaultOpen = false,
+  onOpenChange,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
-  return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />
+  const [openState, setOpenState] = React.useState(defaultOpen)
+  const open = openProp ?? openState
+  const setOpen = React.useCallback(
+    (next: boolean) => {
+      if (openProp === undefined) setOpenState(next)
+      onOpenChange?.(next)
+    },
+    [openProp, onOpenChange]
+  )
+  const value = React.useMemo(() => ({ open, setOpen }), [open, setOpen])
+
+  return (
+    <DropdownOpenContext.Provider value={value}>
+      <DropdownMenuPrimitive.Root data-slot="dropdown-menu" open={open} onOpenChange={setOpen} {...props} />
+    </DropdownOpenContext.Provider>
+  )
 }
 
 function DropdownMenuPortal({
@@ -19,11 +44,30 @@ function DropdownMenuPortal({
 }
 
 function DropdownMenuTrigger({
+  onPointerDown,
+  onClick,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Trigger>) {
+  const menu = React.useContext(DropdownOpenContext)
+  // de que tipo foi o último toque no gatilho; null = clique sem ponteiro (leitor de tela, element.click())
+  const lastPointer = React.useRef<"mouse" | "touch" | null>(null)
+
   return (
     <DropdownMenuPrimitive.Trigger
       data-slot="dropdown-menu-trigger"
+      onPointerDown={(e) => {
+        onPointerDown?.(e)
+        lastPointer.current = e.pointerType === "mouse" ? "mouse" : "touch"
+        // impede o Radix de abrir já no toque; quem abre é o onClick abaixo
+        if (lastPointer.current === "touch") e.preventDefault()
+      }}
+      onClick={(e) => {
+        onClick?.(e)
+        const kind = lastPointer.current
+        lastPointer.current = null
+        // mouse: o Radix já alternou no pointerdown. Teclado: o Radix trata no keydown e não gera click.
+        if (kind !== "mouse" && menu) menu.setOpen(!menu.open)
+      }}
       {...props}
     />
   )
