@@ -1,4 +1,5 @@
 import pool from "../db.js";
+import { addDays } from "../lib/periods.js";
 import { chatJson, type ChatMessage, type TenantAI } from "./openai.js";
 
 export const PAYMENT_METHOD_VALUES = ["PIX", "CARD", "CASH", "BOLETO", "BOLETO_DDA", "TRANSFER", "PIX_PARCELADO"] as const;
@@ -15,7 +16,34 @@ export const PAYMENT_LABELS: Record<string, string> = {
 export interface Option {
   id: number;
   label: string;
+  /** Opções de vencimento: a data (YYYY-MM-DD) que a escolha representa. */
+  value?: string;
 }
+
+const shortDate = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+
+/** Atalhos de vencimento oferecidos quando o usuário não disse quando a conta vence. */
+export const dueDateOptions = (today: string): Option[] => [
+  { id: 1, label: `Hoje (${shortDate(today)})`, value: today },
+  { id: 2, label: `Amanhã (${shortDate(addDays(today, 1))})`, value: addDays(today, 1) },
+  { id: 3, label: `Em 7 dias (${shortDate(addDays(today, 7))})`, value: addDays(today, 7) },
+  { id: 4, label: `Em 30 dias (${shortDate(addDays(today, 30))})`, value: addDays(today, 30) },
+];
+
+/** Próxima ocorrência do dia do mês (hoje conta); em mês mais curto, vale o último dia. */
+export const nextDayOfMonth = (today: string, day: number): string => {
+  const [y, m] = today.split("-").map(Number);
+  const make = (yy: number, mm: number) => {
+    const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    return `${yy}-${String(mm).padStart(2, "0")}-${String(Math.min(day, last)).padStart(2, "0")}`;
+  };
+  const thisMonth = make(y, m);
+  if (thisMonth >= today) return thisMonth;
+  return m === 12 ? make(y + 1, 1) : make(y, m + 1);
+};
+
+/** Conta a pagar/receber sem vencimento: não pode ser lançada antes de saber quando vence. */
+export const missingDueDate = (d: Pick<ExpenseDraft, "status" | "due_date">): boolean => d.status === "PENDING" && !d.due_date;
 
 /** Rubrica (subcategoria) que o assistente propõe criar dentro de um grupo existente; só é criada quando o usuário confirma. */
 export interface NewCategory {
@@ -38,7 +66,7 @@ export interface ExpenseDraft {
   due_date: string | null;
   payment_date: string | null;
   /** Campo que ainda precisa ser escolhido pelo usuário, com as opções numeradas. */
-  awaiting?: { field: "category_id" | "home_id"; options: Option[] };
+  awaiting?: { field: "category_id" | "home_id" | "due_date"; options: Option[] };
   /** Decisões automáticas que o resumo deve deixar explícitas. */
   assumed: string[];
   /** Edição de um lançamento existente: confirmar faz UPDATE nele em vez de criar outro. */
@@ -182,7 +210,7 @@ Regras:
 - type: EXPENSE para gastos/pagamentos; REVENUE só se a pessoa disser que RECEBEU ou vendeu algo.
 - amount: valor TOTAL em reais, número decimal (ex.: 45.9). Em foto de nota, use o total pago.
 - status: PAID se a pessoa já pagou ("paguei", "comprei", "gastei", comprovante); PENDING se é conta a pagar ("vence", "boleto para dia 20", "preciso pagar").
-- due_date: só para PENDING com vencimento informado; senão null.
+- due_date: para PENDING, a data de vencimento quando a pessoa a informar ("vence dia 20", "boleto para 15/12"); se não informou, null (o FinanPOP pergunta). Nunca invente o vencimento. Para PAID, null.
 - date: data do gasto (padrão hoje; em nota/comprovante, a data impressa).
 - description: o que foi comprado e onde, por extenso e sem abreviar (ex.: "Supermercado Pão de Açúcar — compras do mês", e não "Sup. PA"); em nota fiscal, o nome do estabelecimento completo como impresso, sem CNPJ.
 - category_id: o id da lista de categorias (mesmo type) que melhor serve, ou null se nenhuma serve. Nunca force uma categoria que não descreve o gasto só para preencher o campo.
@@ -313,6 +341,8 @@ const buildDraft = (raw: RawItem, ctx: Context, today: string): ExpenseDraft | {
   } else if (!draft.home_id) {
     if (ctx.homes.length === 0) return { error: "Você ainda não tem centros de custo cadastrados. Cadastre em Cadastros → Centros de Custo no FinanPOP." };
     draft.awaiting = { field: "home_id", options: ctx.homes.slice(0, 10) };
+  } else if (missingDueDate(draft)) {
+    draft.awaiting = { field: "due_date", options: dueDateOptions(today) };
   }
   return draft;
 };

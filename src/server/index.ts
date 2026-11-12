@@ -11,7 +11,7 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import nodemailer from "nodemailer";
-import { createTransaction, UPLOADS_DIR } from "./lib/transactions.js";
+import { createTransaction, DUE_DATE_REQUIRED_MESSAGE, needsDueDate, resolveDueDate, UPLOADS_DIR } from "./lib/transactions.js";
 import { issueSession, peekSessionId, verifySession, SESSION_TTL_SECONDS } from "./lib/session.js";
 import { checkTenantRefs } from "./lib/tenant-refs.js";
 import { registerIntegrationRoutes } from "./integrations.js";
@@ -1093,6 +1093,9 @@ app.post("/api/transactions", authMiddleware, async (c) => {
   if (!date || !type || !amount || !home_id || !category_id || !payment_method) {
     return c.json({ error: "Campos obrigatórios: data, tipo, valor, centro de custo, categoria e forma de pagamento" }, 400);
   }
+  if (needsDueDate(status || "PENDING") && !resolveDueDate(status || "PENDING", due_date, date)) {
+    return c.json({ error: DUE_DATE_REQUIRED_MESSAGE }, 400);
+  }
   const refsError = await checkTenantRefs(tenantId, { home_id, category_id, employee_id, company_id }, ["home_id", "category_id"]);
   if (refsError) return c.json({ error: refsError }, 400);
 
@@ -1121,6 +1124,11 @@ app.post("/api/transactions/batch", authMiddleware, async (c) => {
   if (!Number.isFinite(count) || count < 1 || count > max) {
     return c.json({ error: `count deve estar entre 1 e ${max}` }, 400);
   }
+  // As ocorrências seguintes nascem pendentes, então o vencimento da primeira é sempre necessário
+  // (se ela já nasce paga e nada foi informado, vale a data do lançamento).
+  const firstStatus = status || "PENDING";
+  const firstDue = resolveDueDate(firstStatus, due_date, date);
+  if (!firstDue && needsDueDate(firstStatus)) return c.json({ error: DUE_DATE_REQUIRED_MESSAGE }, 400);
   const refsError = await checkTenantRefs(tenantId, { home_id, category_id, employee_id, company_id }, ["home_id", "category_id"]);
   if (refsError) return c.json({ error: refsError }, 400);
 
@@ -1143,7 +1151,7 @@ app.post("/api/transactions/batch", authMiddleware, async (c) => {
           addMonths(date, i), type, amounts[i], home_id, category_id, employee_id || null, company_id || null, payment_method,
           i === 0 ? (status || "PENDING") : "PENDING",
           description || null, notes || null,
-          due_date ? addMonths(due_date, i) : null,
+          firstDue ? addMonths(firstDue, i) : null,
           i === 0 ? (payment_date || null) : null,
           tenantId, groupId, i + 1, records,
         ]
@@ -1170,7 +1178,7 @@ app.patch("/api/transactions/:id/status", authMiddleware, async (c) => {
   }
   const paymentDate = status === "PAID" ? (payment_date || todayISO()) : null;
   const { rowCount } = await pool.query(
-    "UPDATE transactions SET status = $1, payment_date = $2, due_date = CASE WHEN $1 = 'PAID' THEN COALESCE(due_date, date) ELSE due_date END, updated_at = NOW() WHERE id = $3 AND tenant_id = $4",
+    "UPDATE transactions SET status = $1, payment_date = $2, due_date = CASE WHEN $1 IN ('PAID', 'PENDING') THEN COALESCE(due_date, date) ELSE due_date END, updated_at = NOW() WHERE id = $3 AND tenant_id = $4",
     [status, paymentDate, id, tenantId]
   );
   if (!rowCount) return c.json({ error: "Lançamento não encontrado" }, 404);
@@ -1192,6 +1200,9 @@ app.put("/api/transactions/:id", authMiddleware, async (c) => {
   const scope = body.scope === "following" || body.scope === "all" ? body.scope : "one";
   const changed: string[] = Array.isArray(body.changed) ? body.changed.filter((f: unknown) => (PROPAGATE_FIELDS as readonly string[]).includes(f as string)) : [];
 
+  const dueResolved = resolveDueDate(status, due_date, date);
+  if (!dueResolved && needsDueDate(status)) return c.json({ error: DUE_DATE_REQUIRED_MESSAGE }, 400);
+
   const refsError = await checkTenantRefs(tenantId, { home_id, category_id, employee_id, company_id }, ["home_id", "category_id"]);
   if (refsError) return c.json({ error: refsError }, 400);
 
@@ -1209,7 +1220,7 @@ app.put("/api/transactions/:id", authMiddleware, async (c) => {
 
     await client.query(
       `UPDATE transactions SET date=$1, type=$2, amount=$3, home_id=$4, category_id=$5, employee_id=$6, company_id=$7, payment_method=$8, status=$9, description=$10, notes=$11, due_date=$12, payment_date=$13, updated_at=NOW() WHERE id=$14 AND tenant_id=$15`,
-      [date, type, amount, home_id, category_id, employee_id || null, company_id || null, payment_method, status, description || null, notes || null, due_date || null, payment_date || null, id, tenantId]
+      [date, type, amount, home_id, category_id, employee_id || null, company_id || null, payment_method, status, description || null, notes || null, dueResolved, payment_date || null, id, tenantId]
     );
 
     let updated = 0;
@@ -1232,7 +1243,7 @@ app.put("/api/transactions/:id", authMiddleware, async (c) => {
           if (field === "date") {
             params.push(addMonths(date, sib.group_index - cur.group_index));
           } else if (field === "due_date") {
-            params.push(due_date ? addMonths(due_date, sib.group_index - cur.group_index) : null);
+            params.push(dueResolved ? addMonths(dueResolved, sib.group_index - cur.group_index) : null);
           } else {
             params.push(values[field]);
           }

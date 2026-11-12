@@ -11,7 +11,7 @@ import { getTransaction, listTransactions } from "../lib/reports.js";
 import { UPLOADS_DIR, addAttachment, createTransaction, deleteTransaction, setTransactionStatus, updateTransaction } from "../lib/transactions.js";
 import { ensureRubric, removeRubricIfUnused } from "../lib/rubric.js";
 import { OpenAIError, getTenantAI, transcribeAudio, type TenantAI } from "../ai/openai.js";
-import { PAYMENT_LABELS, draftLabels, parseExpense, type ExpenseDraft, type HistoryMessage } from "../ai/parse-expense.js";
+import { PAYMENT_LABELS, draftLabels, dueDateOptions, missingDueDate, nextDayOfMonth, parseExpense, type ExpenseDraft, type HistoryMessage } from "../ai/parse-expense.js";
 import { understandMessage, type Understood } from "../ai/understand.js";
 import { runQuery, shortcutQuery, type Env, type Out } from "./assistant.js";
 import { downloadMedia, sendButtons as sendButtonsRaw, sendImage, sendList, sendText as sendTextRaw, uploadMedia } from "./client.js";
@@ -167,7 +167,8 @@ const summary = async (tenantId: number, d: ExpenseDraft, tag?: string): Promise
     `Categoria: ${category}${d.new_category ? " 🆕 (nova rubrica)" : ""}`,
     `Centro de custo: ${home}`,
     `Data: ${brDate(d.date)} · ${PAYMENT_LABELS[d.payment_method] ?? d.payment_method}`,
-    d.status === "PAID" ? "Situação: Pago" : `Situação: Pendente${d.due_date ? ` · vence ${brDate(d.due_date)}` : ""}`,
+    `Situação: ${d.status === "PAID" ? "Pago" : "Pendente"}`,
+    `Vencimento: ${brDate(d.due_date ?? d.date)}`,
   ];
   if (d.description) lines.push(`Descrição: ${d.description}`);
   if (d.assumed.length) lines.push("", `ℹ️ Assumi — ${d.assumed.join("; ")}`);
@@ -193,8 +194,13 @@ interface PendingRow {
 const askNext = async (to: string, p: { id: number; tenant_id: number }, draft: ExpenseDraft, tag?: string) => {
   if (draft.awaiting) {
     const list = draft.awaiting.options.map((o, i) => `${i + 1}) ${o.label}`).join("\n");
-    const what = draft.awaiting.field === "category_id" ? "a categoria" : "o centro de custo";
     const of = tag ? ` do lançamento ${tag} (${brl(draft.amount)}${draft.description ? ` · ${draft.description}` : ""})` : "";
+    if (draft.awaiting.field === "due_date") {
+      const what = tag ? of : ` da ${draft.type === "EXPENSE" ? "despesa" : "receita"} de ${brl(draft.amount)}${draft.description ? ` (${draft.description})` : ""}`;
+      await sendText(to, `Qual o vencimento${what}? Responda com o número:\n${list}\n\nOu envie o dia ("20") ou a data ("15/12"). Para desistir, "cancelar".`);
+      return;
+    }
+    const what = draft.awaiting.field === "category_id" ? "a categoria" : "o centro de custo";
     await sendText(to, `Não identifiquei ${what}${of}. Responda com o número:\n${list}\n\n(ou "cancelar")`);
     return;
   }
@@ -209,11 +215,40 @@ const removeMedia = (mediaPath: string | null) => {
   try { fs.unlinkSync(path.join(UPLOADS_DIR, mediaPath)); } catch { /* já removido */ }
 };
 
+/** Reserva o rascunho para quem confirmou primeiro: um segundo toque (ou "confirmar todos" junto com o botão) não lança de novo. */
+const claimPending = async (id: number): Promise<boolean> => {
+  const { rowCount } = await pool.query("UPDATE whatsapp_pending SET status = 'DONE' WHERE id = $1 AND status = 'WAITING' AND expires_at > NOW()", [id]);
+  return !!rowCount;
+};
+
+/** Devolve a reserva quando o lançamento não pôde ser criado, para o usuário poder tentar de novo. */
+const releasePending = async (id: number) => {
+  await pool.query("UPDATE whatsapp_pending SET status = 'WAITING' WHERE id = $1 AND status = 'DONE' AND transaction_id IS NULL", [id]).catch((e) => console.error("WhatsApp release error:", e));
+};
+
 const confirmLaunch = async (to: string, p: PendingRow, d: ExpenseDraft) => {
   if (d.awaiting || (!d.category_id && !d.new_category) || !d.home_id) {
     await askNext(to, p, d);
     return;
   }
+  // rascunho antigo, de antes de o vencimento ser obrigatório: pergunta em vez de lançar sem data
+  if (missingDueDate(d)) {
+    const draft: ExpenseDraft = { ...d, awaiting: { field: "due_date", options: dueDateOptions(todaySP()) } };
+    await pool.query("UPDATE whatsapp_pending SET draft = $1 WHERE id = $2", [JSON.stringify(draft), p.id]);
+    await askNext(to, p, draft);
+    return;
+  }
+  if (!(await claimPending(p.id))) return; // outra confirmação já está tratando este rascunho
+  try {
+    await finishLaunch(to, p, { ...d, home_id: d.home_id }); // d.home_id já foi validado no início desta função
+  } catch (e) {
+    // só chega aqui se o lançamento não foi criado (depois de criado, finishLaunch não lança erro)
+    await releasePending(p.id);
+    throw e;
+  }
+};
+
+const finishLaunch = async (to: string, p: PendingRow, d: ExpenseDraft & { home_id: number }) => {
   // revalida os cadastros (podem ter sido removidos entre a pergunta e a confirmação)
   const [cat, home] = await Promise.all([
     d.category_id ? pool.query("SELECT id FROM categories WHERE id = $1 AND tenant_id = $2", [d.category_id, p.tenant_id]) : Promise.resolve({ rows: [{}] }),
@@ -268,17 +303,22 @@ const confirmLaunch = async (to: string, p: PendingRow, d: ExpenseDraft) => {
     due_date: d.due_date,
     payment_date: d.payment_date,
   });
-  if (p.media_path) {
-    try {
-      const buffer = fs.readFileSync(path.join(UPLOADS_DIR, p.media_path));
-      const ext = path.extname(p.media_path) || ".jpg";
-      await addAttachment(id, buffer, `whatsapp-${id}${ext}`, p.media_type || "image/jpeg");
-    } catch (e) {
-      console.error("WhatsApp attach error:", e);
+  // O lançamento já existe: daqui em diante nada pode devolver a reserva (um novo toque criaria outro).
+  try {
+    await pool.query("UPDATE whatsapp_pending SET status = 'DONE', transaction_id = $2 WHERE id = $1", [p.id, id]);
+    if (p.media_path) {
+      try {
+        const buffer = fs.readFileSync(path.join(UPLOADS_DIR, p.media_path));
+        const ext = path.extname(p.media_path) || ".jpg";
+        await addAttachment(id, buffer, `whatsapp-${id}${ext}`, p.media_type || "image/jpeg");
+      } catch (e) {
+        console.error("WhatsApp attach error:", e);
+      }
+      removeMedia(p.media_path);
     }
-    removeMedia(p.media_path);
+  } catch (e) {
+    console.error("WhatsApp post-launch error:", e);
   }
-  await pool.query("UPDATE whatsapp_pending SET status = 'DONE', transaction_id = $2 WHERE id = $1", [p.id, id]);
   await sendText(to, `✅ Lançado! ${d.type === "EXPENSE" ? "Despesa" : "Receita"} de ${brl(d.amount)} registrada${p.media_path ? " com a foto anexada" : ""}.${createdRubric ? `\n🆕 Criei a rubrica *${createdRubric}* e lancei nela.` : ""}
 Se foi engano, envie "desfazer".`);
 };
@@ -316,10 +356,10 @@ const cancelPending = async (to: string, p: PendingRow) => {
 /** Confirma só os rascunhos de LANÇAMENTO já completos; nunca exclusões/baixas, que exigem o botão próprio. */
 const confirmAll = async (c: Ctx, waiting: PendingRow[]) => {
   const launches = waiting.filter((w): w is PendingRow & { draft: ExpenseDraft } => isLaunch(w.draft));
-  const ready = launches.filter((w) => !w.draft.awaiting && (w.draft.category_id || w.draft.new_category) && w.draft.home_id);
+  const ready = launches.filter((w) => !w.draft.awaiting && (w.draft.category_id || w.draft.new_category) && w.draft.home_id && !missingDueDate(w.draft));
   for (const w of ready) await confirmLaunch(c.to, w, w.draft);
   const blocked = launches.length - ready.length;
-  if (blocked) await sendText(c.to, `${blocked} lançamento(s) ainda precisam de categoria ou centro de custo. Responda com o número da opção pedida.`);
+  if (blocked) await sendText(c.to, `${blocked} lançamento(s) ainda precisam de categoria, centro de custo ou vencimento. Responda com o número da opção pedida.`);
   if (launches.length === 0) await sendText(c.to, "Não há lançamentos aguardando confirmação.");
 };
 
@@ -636,15 +676,22 @@ const processMessage = async (msg: WaMessage) => {
       const d = asking.draft;
       if (!isLaunch(d) && d.kind === "PICK") return handlePick(c, asking, d, digits);
       if (isLaunch(d) && d.awaiting) {
-        const opt = d.awaiting.options[digits - 1];
+        let opt = d.awaiting.options[digits - 1];
+        // vencimento: um número além das opções (5 a 31) é o dia do mês ("20" = próximo dia 20)
+        if (!opt && d.awaiting.field === "due_date" && digits >= 5 && digits <= 31) {
+          opt = { id: digits, label: `dia ${digits}`, value: nextDayOfMonth(c.env.today, digits) };
+        }
         if (!opt) {
           await sendText(to, "Número inválido. Responda com um dos números da lista.");
           return;
         }
-        const draft: ExpenseDraft = { ...d, [d.awaiting.field]: opt.id, awaiting: undefined, ...(d.awaiting.field === "category_id" ? { new_category: undefined } : {}) };
+        const picked = d.awaiting.field === "due_date" ? { due_date: opt.value ?? null } : { [d.awaiting.field]: opt.id };
+        const draft: ExpenseDraft = { ...d, ...picked, awaiting: undefined, ...(d.awaiting.field === "category_id" ? { new_category: undefined } : {}) };
         if (!draft.home_id) {
           const { rows } = await pool.query("SELECT id, name FROM homes WHERE tenant_id = $1 ORDER BY name LIMIT 10", [tenantId]);
           draft.awaiting = { field: "home_id", options: rows.map((h: any) => ({ id: h.id, label: h.name })) };
+        } else if (missingDueDate(draft)) {
+          draft.awaiting = { field: "due_date", options: dueDateOptions(c.env.today) };
         }
         await pool.query("UPDATE whatsapp_pending SET draft = $1 WHERE id = $2", [JSON.stringify(draft), asking.id]);
         const launches = waiting.filter((w) => isLaunch(w.draft));

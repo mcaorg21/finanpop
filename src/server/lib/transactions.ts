@@ -22,12 +22,38 @@ export interface NewTransaction {
   payment_date?: string | null;
 }
 
+export const DUE_DATE_REQUIRED_MESSAGE = "Informe a data de vencimento do lançamento";
+
+/**
+ * Todo lançamento tem vencimento. Já pago, o vencimento é a data do lançamento quando nada foi informado;
+ * pendente, é obrigatório (devolve null para quem chama recusar). Cancelado não exige.
+ */
+export const resolveDueDate = (status: string | null | undefined, dueDate: string | null | undefined, date: string | null | undefined): string | null => {
+  const due = typeof dueDate === "string" && dueDate.trim() ? dueDate.trim().slice(0, 10) : null;
+  if (due) return due;
+  if (status === "PAID") return date ? String(date).slice(0, 10) : null;
+  return null;
+};
+
+/** Vencimento exigido? Só o lançamento cancelado fica de fora. */
+export const needsDueDate = (status: string | null | undefined): boolean => status !== "CANCELED";
+
+export class MissingDueDateError extends Error {
+  constructor() {
+    super(DUE_DATE_REQUIRED_MESSAGE);
+    this.name = "MissingDueDateError";
+  }
+}
+
 /** INSERT único de lançamento, usado pela API e pelo fluxo WhatsApp. */
 export const createTransaction = async (tenantId: number, t: NewTransaction): Promise<number> => {
+  const status = t.status || "PENDING";
+  const dueDate = resolveDueDate(status, t.due_date, t.date);
+  if (!dueDate && needsDueDate(status)) throw new MissingDueDateError();
   const { rows } = await pool.query(
     `INSERT INTO transactions (date, type, amount, home_id, category_id, employee_id, company_id, payment_method, status, description, notes, due_date, payment_date, tenant_id)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-    [t.date, t.type, t.amount, t.home_id, t.category_id, t.employee_id || null, t.company_id || null, t.payment_method, t.status || "PENDING", t.description || null, t.notes || null, t.due_date || null, t.payment_date || null, tenantId]
+    [t.date, t.type, t.amount, t.home_id, t.category_id, t.employee_id || null, t.company_id || null, t.payment_method, status, t.description || null, t.notes || null, dueDate, t.payment_date || null, tenantId]
   );
   return rows[0].id;
 };
@@ -36,7 +62,7 @@ export const createTransaction = async (tenantId: number, t: NewTransaction): Pr
 export const setTransactionStatus = async (tenantId: number, id: number, status: "PAID" | "PENDING" | "CANCELED", paymentDate: string | null): Promise<boolean> => {
   const date = status === "PAID" ? paymentDate : null;
   const { rowCount } = await pool.query(
-    "UPDATE transactions SET status = $1, payment_date = $2, due_date = CASE WHEN $1 = 'PAID' THEN COALESCE(due_date, date) ELSE due_date END, updated_at = NOW() WHERE id = $3 AND tenant_id = $4",
+    "UPDATE transactions SET status = $1, payment_date = $2, due_date = CASE WHEN $1 IN ('PAID', 'PENDING') THEN COALESCE(due_date, date) ELSE due_date END, updated_at = NOW() WHERE id = $3 AND tenant_id = $4",
     [status, date, id, tenantId]
   );
   return !!rowCount;
@@ -72,11 +98,13 @@ export interface TransactionFields {
 
 /** Atualiza os campos que o rascunho do WhatsApp controla; o resto do lançamento (anexos, fornecedor) fica como está. */
 export const updateTransaction = async (tenantId: number, id: number, t: TransactionFields): Promise<boolean> => {
+  const dueDate = resolveDueDate(t.status, t.due_date, t.date);
+  if (!dueDate && needsDueDate(t.status)) throw new MissingDueDateError();
   const { rowCount } = await pool.query(
     `UPDATE transactions SET date = $1, type = $2, amount = $3, home_id = $4, category_id = $5, payment_method = $6,
             status = $7, description = $8, due_date = $9, payment_date = $10, updated_at = NOW()
      WHERE id = $11 AND tenant_id = $12`,
-    [t.date, t.type, t.amount, t.home_id, t.category_id, t.payment_method, t.status, t.description || null, t.due_date || null, t.payment_date || null, id, tenantId]
+    [t.date, t.type, t.amount, t.home_id, t.category_id, t.payment_method, t.status, t.description || null, dueDate, t.payment_date || null, id, tenantId]
   );
   return !!rowCount;
 };

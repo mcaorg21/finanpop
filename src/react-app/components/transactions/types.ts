@@ -80,6 +80,8 @@ export function validateForm(
   if (!f.home_id) errors.home_id = "Selecione um centro de custo";
   if (!f.category_id) errors.category_id = "Selecione uma categoria";
   if (!f.payment_method) errors.payment_method = "Selecione uma forma de pagamento";
+  // Pago assume a data do lançamento como vencimento; cancelado não exige. Pendente precisa saber quando vence.
+  if (f.status === "PENDING" && !f.due_date) errors.due_date = "Informe o vencimento";
   if (opts.requireCardType && f.payment_method === "CARD" && !opts.cardType) errors.cardType = "Selecione Débito ou Crédito";
   return errors;
 }

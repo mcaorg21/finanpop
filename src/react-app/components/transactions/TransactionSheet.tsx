@@ -442,6 +442,30 @@ export default function TransactionSheet() {
               </ToggleGroup>
             </div>
 
+            {/* Vencimento: obrigatório em lançamento pendente, por isso fica fora de "Mais detalhes" */}
+            {form.status === "PENDING" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="tx-due">Vencimento *</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="tx-due"
+                    type="date"
+                    value={form.due_date}
+                    onChange={(e) => set("due_date", e.target.value)}
+                    aria-invalid={!!errors.due_date}
+                    className="flex-1"
+                  />
+                  <Button type="button" variant={form.due_date && form.due_date === form.date ? "secondary" : "outline"} size="sm" className="h-11 md:h-9" onClick={() => set("due_date", form.date || todayISO())}>
+                    Mesma data
+                  </Button>
+                  <Button type="button" variant={form.due_date === addDays(form.date || todayISO(), 30) ? "secondary" : "outline"} size="sm" className="h-11 md:h-9" onClick={() => set("due_date", addDays(form.date || todayISO(), 30))}>
+                    +30 dias
+                  </Button>
+                </div>
+                <FieldError message={errors.due_date} />
+              </div>
+            )}
+
             {/* Mais detalhes */}
             <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
               <CollapsibleTrigger asChild>
@@ -452,15 +476,17 @@ export default function TransactionSheet() {
               </CollapsibleTrigger>
               <CollapsibleContent className="space-y-4 pt-4">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <Label htmlFor="tx-due">Vencimento</Label>
-                      <button type="button" className="text-xs text-muted-foreground underline" onClick={() => set("due_date", form.date)}>
-                        Repetir data
-                      </button>
+                  {form.status !== "PENDING" && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="tx-due">Vencimento</Label>
+                        <button type="button" className="text-xs text-muted-foreground underline" onClick={() => set("due_date", form.date)}>
+                          Repetir data
+                        </button>
+                      </div>
+                      <Input id="tx-due" type="date" value={form.due_date} onChange={(e) => set("due_date", e.target.value)} />
                     </div>
-                    <Input id="tx-due" type="date" value={form.due_date} onChange={(e) => set("due_date", e.target.value)} />
-                  </div>
+                  )}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <Label htmlFor="tx-paid">Data de pagamento</Label>
