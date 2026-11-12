@@ -32,6 +32,7 @@ import {
 } from "@/react-app/components/ui/dropdown-menu";
 import { MonthNavigator } from "@/react-app/components/app/MonthNavigator";
 import { MultiSelectPopover } from "@/react-app/components/app/MultiSelectPopover";
+import { PeriodFilter } from "@/react-app/components/app/PeriodFilter";
 import { PageHeader } from "@/react-app/components/app/PageHeader";
 import { ResponsiveList, type Column } from "@/react-app/components/app/ResponsiveList";
 import { RowActionsMenu } from "@/react-app/components/app/RowActionsMenu";
@@ -41,7 +42,7 @@ import { useToast } from "@/react-app/hooks/use-toast";
 import { useReferenceData } from "@/react-app/hooks/use-reference-data";
 import { useTransactionSheet, type TransactionRecord } from "@/react-app/hooks/use-transaction-sheet";
 import { exportRows } from "@/react-app/lib/export";
-import { currentMonth, formatCurrency, formatDate, formatMonthLabel, isOverdue } from "@/react-app/lib/format";
+import { currentMonth, formatCurrency, formatDate, formatMonthLabel, isOverdue, resolveRange } from "@/react-app/lib/format";
 import {
   PAYMENT_METHODS,
   dateFieldLabels,
@@ -102,7 +103,10 @@ export default function RegistroPage() {
   const homeIds = searchParams.getAll("home_ids");
   const page = Math.max(1, parseInt(searchParams.get("page") || "1") || 1);
 
-  const update = (patch: Record<string, string | string[] | null>, opts: { keepPage?: boolean } = {}) => {
+  // Período: abre sempre com o mês inteiro; "start"/"end" na URL só existem quando a pessoa recorta o mês.
+  const { bounds, start: rangeStart, end: rangeEnd, custom: customRange } = resolveRange(month, searchParams.get("start"), searchParams.get("end"));
+
+  const update =(patch: Record<string, string | string[] | null>, opts: { keepPage?: boolean } = {}) => {
     const next = new URLSearchParams(searchParams);
     for (const [key, value] of Object.entries(patch)) {
       next.delete(key);
@@ -138,6 +142,10 @@ export default function RegistroPage() {
     const p = new URLSearchParams();
     p.set("month", month);
     p.set("date_field", dateField);
+    if (customRange) {
+      p.set("range_start", rangeStart);
+      p.set("range_end", rangeEnd);
+    }
     if (q) p.set("q", q);
     if (type) p.set("type", type);
     if (status) p.set("status", status);
@@ -152,7 +160,7 @@ export default function RegistroPage() {
     return p;
   };
 
-  const filterKey = [month, dateField, q, type, status, paymentMethod, categoryIds.join(","), homeIds.join(","), page].join("|");
+  const filterKey = [month, rangeStart, rangeEnd, dateField, q, type, status, paymentMethod, categoryIds.join(","), homeIds.join(","), page].join("|");
 
   useEffect(() => {
     loadReference();
@@ -253,9 +261,12 @@ export default function RegistroPage() {
   }, [categories]);
   const homeOptions = useMemo(() => homes.map((h) => ({ value: String(h.id), label: h.name })), [homes]);
 
-  const activeFilters = [type, status, paymentMethod].filter(Boolean).length + (categoryIds.length ? 1 : 0) + (homeIds.length ? 1 : 0);
+  const activeFilters = [type, status, paymentMethod].filter(Boolean).length + (categoryIds.length ? 1 : 0) + (homeIds.length ? 1 : 0) + (customRange ? 1 : 0);
   const hasAnyFilter = activeFilters > 0 || !!q;
-  const clearFilters = () => update({ type: null, status: null, payment_method: null, category_ids: null, home_ids: null, q: null });
+  const clearFilters = () => update({ type: null, status: null, payment_method: null, category_ids: null, home_ids: null, start: null, end: null, q: null });
+  // mês inteiro = sem recorte na URL
+  const setRange = (start: string, end: string) =>
+    update({ start: start === bounds.start ? null : start, end: end === bounds.end ? null : end });
 
   // ── Colunas ───────────────────────────────────────────────────
   const describe = (t: TransactionRecord) => t.description || t.category_name || "—";
@@ -355,7 +366,7 @@ export default function RegistroPage() {
         }
         toolbar={
           <>
-            <MonthNavigator value={month} onChange={(m) => update({ month: m })} />
+            <MonthNavigator value={month} onChange={(m) => update({ month: m, start: null, end: null })} />
             <InputGroup className="w-full sm:w-72">
               <InputGroupAddon>
                 <Search />
@@ -427,6 +438,7 @@ export default function RegistroPage() {
                   <Label>Centros de custo</Label>
                   <MultiSelectPopover size="sm" options={homeOptions} value={homeIds} onChange={(v) => update({ home_ids: v })} placeholder="Todos" searchable={false} />
                 </div>
+                <PeriodFilter bounds={bounds} start={rangeStart} end={rangeEnd} label={`Período (${dateFieldLabels[dateField].toLowerCase()})`} onChange={setRange} />
                 {hasAnyFilter && (
                   <Button variant="ghost" size="sm" onClick={clearFilters}>Limpar filtros</Button>
                 )}
@@ -443,6 +455,7 @@ export default function RegistroPage() {
           {paymentMethod && <FilterChip label={paymentMethodLabel(paymentMethod)} onRemove={() => update({ payment_method: null })} />}
           {categoryIds.length > 0 && <FilterChip label={`${categoryIds.length} categoria${categoryIds.length > 1 ? "s" : ""}`} onRemove={() => update({ category_ids: null })} />}
           {homeIds.length > 0 && <FilterChip label={`${homeIds.length} centro${homeIds.length > 1 ? "s" : ""}`} onRemove={() => update({ home_ids: null })} />}
+          {customRange && <FilterChip label={`${formatDate(rangeStart, { year: false })} a ${formatDate(rangeEnd, { year: false })}`} onRemove={() => update({ start: null, end: null })} />}
         </div>
       )}
 

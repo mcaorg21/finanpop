@@ -115,6 +115,22 @@ export const monthRange = (ym: string): { start: string; end: string } => {
   return { start: `${ym}-01`, end: `${ym}-${pad(lastDay)}` };
 };
 
+/**
+ * Período exibido nos Lançamentos: o mês inteiro, salvo recorte válido vindo da URL. Data fora do mês, mal formada
+ * ou fim antes do início volta ao limite do mês; `custom` diz se há recorte de fato.
+ */
+export const resolveRange = (
+  month: string,
+  startParam: string | null,
+  endParam: string | null
+): { bounds: { start: string; end: string }; start: string; end: string; custom: boolean } => {
+  const bounds = monthRange(month);
+  const ok = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && v >= bounds.start && v <= bounds.end;
+  const start = ok(startParam) ? startParam : bounds.start;
+  const end = ok(endParam) && endParam >= start ? endParam : bounds.end;
+  return { bounds, start, end, custom: start !== bounds.start || end !== bounds.end };
+};
+
 /** "2026-10" -> "Outubro 2026" (ou "out/26" com short) */
 export const formatMonthLabel = (ym: string, opts?: { short?: boolean }): string => {
   const [y, m] = ym.split("-").map(Number);

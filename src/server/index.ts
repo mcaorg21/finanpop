@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { setCookie, getCookie, deleteCookie } from "hono/cookie";
 import pool from "./db.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import { addMonths, isMonth, monthRange, splitCents, todayISO } from "./lib/money.js";
+import { addMonths, isIsoDay, isMonth, monthRange, splitCents, todayISO } from "./lib/money.js";
 import crypto, { randomUUID } from "crypto";
 import path from "path";
 import fs from "fs";
@@ -1015,6 +1015,9 @@ const buildTransactionWhere = (c: any, tenantId: number) => {
     add(`t.${dateField} >= ?`, start);
     add(`t.${dateField} <= ?`, end);
   }
+  // Recorte dentro do mês (tela de Lançamentos): mesmo campo de data escolhido em date_field.
+  if (isIsoDay(qs.range_start)) add(`t.${dateField} >= ?`, qs.range_start);
+  if (isIsoDay(qs.range_end)) add(`t.${dateField} <= ?`, qs.range_end);
   if (qs.start_date) add("t.date >= ?", qs.start_date);
   if (qs.end_date) add("t.date <= ?", qs.end_date);
   if (qs.due_date_start) add("t.due_date >= ?", qs.due_date_start);

@@ -33,3 +33,10 @@ export const monthRange = (ym: string): { start: string; end: string } => {
 };
 
 export const isMonth = (v: unknown): v is string => typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+
+/** Dia válido no formato YYYY-MM-DD (rejeita 2026-02-31, que o Postgres recusaria com erro 500). */
+export const isIsoDay = (v: unknown): v is string => {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
