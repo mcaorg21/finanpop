@@ -2,6 +2,7 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import pool from "../db.js";
+import type { RepeatFrequency } from "./money.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(__dirname, "..", "..", "uploads");
@@ -54,6 +55,36 @@ export const createTransaction = async (tenantId: number, t: NewTransaction): Pr
     `INSERT INTO transactions (date, type, amount, home_id, category_id, employee_id, company_id, payment_method, status, description, notes, due_date, payment_date, tenant_id)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
     [t.date, t.type, t.amount, t.home_id, t.category_id, t.employee_id || null, t.company_id || null, t.payment_method, status, t.description || null, t.notes || null, dueDate, t.payment_date || null, tenantId]
+  );
+  return rows[0].id;
+};
+
+export interface GroupInfo {
+  id: string;
+  /** Posição na série, a partir de 1. */
+  index: number;
+  count: number;
+  frequency: RepeatFrequency;
+}
+
+/**
+ * INSERT de uma ocorrência de série (parcela ou repetição), dentro da transação de quem chama.
+ * Aqui o vencimento já vem resolvido e deslocado para esta ocorrência; nada é recalculado.
+ */
+export const insertGroupedTransaction = async (
+  db: { query: (text: string, params: unknown[]) => Promise<{ rows: { id: number }[] }> },
+  tenantId: number,
+  t: NewTransaction,
+  group: GroupInfo
+): Promise<number> => {
+  const { rows } = await db.query(
+    `INSERT INTO transactions (date, type, amount, home_id, category_id, employee_id, company_id, payment_method, status, description, notes, due_date, payment_date, tenant_id, group_id, group_index, group_count, group_frequency)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+    [
+      t.date, t.type, t.amount, t.home_id, t.category_id, t.employee_id || null, t.company_id || null, t.payment_method,
+      t.status || "PENDING", t.description || null, t.notes || null, t.due_date || null, t.payment_date || null,
+      tenantId, group.id, group.index, group.count, group.frequency,
+    ]
   );
   return rows[0].id;
 };

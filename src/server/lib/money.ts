@@ -12,6 +12,21 @@ export const addMonths = (iso: string, months: number): string => {
   return `${ty}-${pad(tm + 1)}-${pad(Math.min(day, lastDay))}`;
 };
 
+/** Soma dias (em UTC, então não sofre com horário de verão nem com o fuso do servidor). */
+export const addDays = (iso: string, days: number): string => {
+  const [y, m, day] = iso.slice(0, 10).split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, day + days)).toISOString().slice(0, 10);
+};
+
+/** Frequência de uma série de lançamentos repetidos. Grupos antigos não têm valor gravado e são mensais. */
+export type RepeatFrequency = "MONTHLY" | "WEEKLY";
+
+export const isRepeatFrequency = (v: unknown): v is RepeatFrequency => v === "MONTHLY" || v === "WEEKLY";
+
+/** A n-ésima ocorrência depois de `iso`: n meses (mantendo o dia) ou n semanas (de 7 em 7 dias). */
+export const addInterval = (iso: string, frequency: RepeatFrequency, n: number): string =>
+  frequency === "WEEKLY" ? addDays(iso, 7 * n) : addMonths(iso, n);
+
 /** Divide um total em n parcelas sem perder centavos; o resto vai para a primeira. */
 export const splitCents = (total: number, n: number): number[] => {
   const count = Math.max(1, Math.floor(n));

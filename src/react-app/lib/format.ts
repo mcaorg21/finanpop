@@ -78,6 +78,13 @@ export const addMonths = (iso: string, months: number): string => {
   return `${ty}-${pad(tm + 1)}-${pad(Math.min(day, lastDay))}`;
 };
 
+/** Frequência de uma série repetida; mesma regra de src/server/lib/money.ts. */
+export type RepeatFrequency = "MONTHLY" | "WEEKLY";
+
+/** A n-ésima ocorrência depois de `iso`: n meses (mantendo o dia) ou n semanas (de 7 em 7 dias). */
+export const addInterval = (iso: string, frequency: RepeatFrequency, n: number): string =>
+  frequency === "WEEKLY" ? addDays(iso, 7 * n) : addMonths(iso, n);
+
 export const formatDate = (
   iso: string | null | undefined,
   opts?: { year?: "numeric" | "2-digit" | false }

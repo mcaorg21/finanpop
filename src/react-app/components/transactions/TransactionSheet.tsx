@@ -6,7 +6,6 @@ import { Button } from "@/react-app/components/ui/button";
 import { Input } from "@/react-app/components/ui/input";
 import { Label } from "@/react-app/components/ui/label";
 import { Textarea } from "@/react-app/components/ui/textarea";
-import { Switch } from "@/react-app/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/react-app/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/react-app/components/ui/toggle-group";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/react-app/components/ui/input-group";
@@ -17,11 +16,12 @@ import { useToast } from "@/react-app/hooks/use-toast";
 import { useReferenceData } from "@/react-app/hooks/use-reference-data";
 import { useSession, selectIsExpired } from "@/react-app/hooks/use-session";
 import { useTransactionSheet } from "@/react-app/hooks/use-transaction-sheet";
-import { addDays, formatCurrency, formatInputCurrency, parseCurrencyToNumber, splitCents, todayISO } from "@/react-app/lib/format";
+import { addDays, formatCurrency, formatInputCurrency, parseCurrencyToNumber, splitCents, todayISO, type RepeatFrequency } from "@/react-app/lib/format";
 import { PAYMENT_METHODS } from "@/react-app/lib/labels";
 import { CategoryCombobox } from "./CategoryCombobox";
 import { AttachmentsField, type Attachment } from "./AttachmentsField";
-import { LAST_HOME_KEY, clamp, emptyForm, fromRecord, toPayload, validateForm, type TransactionFormValues } from "./types";
+import { RepeatField } from "./RepeatField";
+import { LAST_HOME_KEY, clamp, emptyForm, fitRepeatQuantity, fromRecord, repeatTimes, toPayload, validateForm, type TransactionFormValues } from "./types";
 
 const NONE = "__none";
 
@@ -77,7 +77,8 @@ export default function TransactionSheet() {
   const [cardType, setCardType] = useState<"" | "credit" | "debit">("");
   const [installments, setInstallments] = useState("2");
   const [enableRepeat, setEnableRepeat] = useState(false);
-  const [repeatMonths, setRepeatMonths] = useState("2");
+  const [repeatQty, setRepeatQty] = useState("2");
+  const [repeatUnit, setRepeatUnit] = useState<RepeatFrequency>("MONTHLY");
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [existingAttachments, setExistingAttachments] = useState<Attachment[]>([]);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -100,7 +101,8 @@ export default function TransactionSheet() {
     setCardType("");
     setInstallments("2");
     setEnableRepeat(false);
-    setRepeatMonths("2");
+    setRepeatQty("2");
+    setRepeatUnit("MONTHLY");
     setQuickCompany("");
     setShowQuickCompany(false);
   };
@@ -196,7 +198,7 @@ export default function TransactionSheet() {
     setScopeAsk(null);
     setIsSaving(true);
     try {
-      const repeatCount = canRepeat && enableRepeat ? clamp(parseInt(repeatMonths) || 1, 1, 60) : 0;
+      const repeatCount = canRepeat && enableRepeat ? repeatTimes(repeatQty, repeatUnit) : 0;
       const json = { headers: { "Content-Type": "application/json" } };
       let ids: number[] = [];
       let successMsg = "Lançamento registrado";
@@ -213,7 +215,7 @@ export default function TransactionSheet() {
         ids = r.data?.ids ?? [];
         successMsg = `${installmentCount}x de ${formatCurrency(installmentParts[installmentParts.length - 1])} criadas`;
       } else if (repeatCount > 0) {
-        const r = await request("/app/api/transactions/batch", { ...json, method: "POST", body: JSON.stringify({ base: toPayload(form, total), mode: "repeat", count: repeatCount }) });
+        const r = await request("/app/api/transactions/batch", { ...json, method: "POST", body: JSON.stringify({ base: toPayload(form, total), mode: "repeat", count: repeatCount, frequency: repeatUnit }) });
         if (!r.ok) throw new Error(r.data?.error || "Erro ao salvar");
         ids = r.data?.ids ?? [];
         successMsg = `Lançamento registrado + ${repeatCount} repetiç${repeatCount > 1 ? "ões" : "ão"} criada${repeatCount > 1 ? "s" : ""}`;
@@ -572,20 +574,18 @@ export default function TransactionSheet() {
                 </div>
 
                 {canRepeat && (
-                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-3">
-                    <Switch id="tx-repeat" checked={enableRepeat} onCheckedChange={setEnableRepeat} />
-                    <Label htmlFor="tx-repeat" className="cursor-pointer">Repetir nos próximos</Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={60}
-                      value={repeatMonths}
-                      disabled={!enableRepeat}
-                      onChange={(e) => setRepeatMonths(e.target.value)}
-                      className="w-20"
-                    />
-                    <span className="text-sm text-muted-foreground">meses</span>
-                  </div>
+                  <RepeatField
+                    enabled={enableRepeat}
+                    onEnabledChange={setEnableRepeat}
+                    quantity={repeatQty}
+                    onQuantityChange={setRepeatQty}
+                    unit={repeatUnit}
+                    onUnitChange={(unit) => {
+                      setRepeatUnit(unit);
+                      setRepeatQty((q) => fitRepeatQuantity(q, unit));
+                    }}
+                    date={form.date}
+                  />
                 )}
 
                 <AttachmentsField
@@ -620,7 +620,7 @@ export default function TransactionSheet() {
           <DialogHeader>
             <DialogTitle>Editar lançamento recorrente</DialogTitle>
             <DialogDescription>
-              Este lançamento faz parte de uma série ({transaction?.group_index}/{transaction?.group_count}). O que você quer alterar?
+              Este lançamento faz parte de uma série {transaction?.group_frequency === "WEEKLY" ? "semanal " : ""}({transaction?.group_index}/{transaction?.group_count}). O que você quer alterar?
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-2" role="radiogroup" aria-label="Alcance da edição">

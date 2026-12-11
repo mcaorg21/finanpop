@@ -1,5 +1,5 @@
 import type { TransactionRecord } from "@/react-app/hooks/use-transaction-sheet";
-import { numberToInputCurrency, parseCurrencyToNumber, todayISO } from "@/react-app/lib/format";
+import { numberToInputCurrency, parseCurrencyToNumber, todayISO, type RepeatFrequency } from "@/react-app/lib/format";
 
 // Mesmos campos do formulário antigo (Registro.tsx) — nada foi adicionado nem removido.
 export interface TransactionFormValues {
@@ -87,3 +87,13 @@ export function validateForm(
 }
 
 export const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max);
+
+/** Mesmos limites do servidor (REPEAT_MAX em server/index.ts): 5 anos de meses ou 2 anos de semanas. */
+export const REPEAT_MAX: Record<RepeatFrequency, number> = { MONTHLY: 60, WEEKLY: 104 };
+
+/** Quantas repetições o campo representa (1 até o máximo da frequência; vazio ou lixo vira 1). */
+export const repeatTimes = (quantity: string, unit: RepeatFrequency): number => clamp(parseInt(quantity) || 1, 1, REPEAT_MAX[unit]);
+
+/** Ao trocar a frequência: 80 semanas valem, 80 meses não. Passou do máximo da nova, a quantidade cai para o máximo. */
+export const fitRepeatQuantity = (quantity: string, unit: RepeatFrequency): string =>
+  parseInt(quantity) > REPEAT_MAX[unit] ? String(REPEAT_MAX[unit]) : quantity;

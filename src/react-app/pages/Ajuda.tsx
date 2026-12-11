@@ -55,7 +55,7 @@ export default function AjudaPage() {
                 <li><strong>Enter</strong> salva. <strong>Ctrl+Enter</strong> (ou “Salvar e novo”) salva e já abre outro mantendo tipo, centro, data e forma.</li>
                 <li>Em <strong>Mais detalhes</strong> ficam vencimento, data de pagamento, funcionário, empresa, descrição, observações, repetição e anexos (arquivo ou câmera).</li>
                 <li><strong>Cartão de crédito:</strong> informe o número de parcelas — o sistema cria uma por mês, com o total dividido sem perder centavos (ex.: “3/12”).</li>
-                <li><strong>Repetir nos próximos meses:</strong> gera cópias pendentes para os meses seguintes (aluguel, mensalidades).</li>
+                <li><strong>Repetir nos próximos:</strong> gera cópias pendentes, uma por mês (aluguel, mensalidades) ou uma por semana (diarista, feira). Escolha <strong>Meses</strong> ou <strong>Semanas</strong> ao lado da quantidade; a dica mostra em que data cai a última.</li>
                 <li>Preencher a <strong>data de pagamento</strong> muda o status para Pago automaticamente.</li>
               </ul>
             </div>

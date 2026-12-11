@@ -26,6 +26,8 @@ export interface TransactionRecord {
   group_id?: string | null;
   group_index?: number | null;
   group_count?: number | null;
+  /** Nulo nas séries antigas, que são mensais. */
+  group_frequency?: "MONTHLY" | "WEEKLY" | null;
 }
 
 export interface TransactionDefaults {

@@ -5,13 +5,13 @@ import { Hono } from "hono";
 import { setCookie, getCookie, deleteCookie } from "hono/cookie";
 import pool from "./db.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import { addMonths, isIsoDay, isMonth, monthRange, splitCents, todayISO } from "./lib/money.js";
+import { addInterval, isIsoDay, isMonth, isRepeatFrequency, monthRange, splitCents, todayISO, type RepeatFrequency } from "./lib/money.js";
 import crypto, { randomUUID } from "crypto";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import nodemailer from "nodemailer";
-import { createTransaction, DUE_DATE_REQUIRED_MESSAGE, needsDueDate, resolveDueDate, UPLOADS_DIR } from "./lib/transactions.js";
+import { createTransaction, DUE_DATE_REQUIRED_MESSAGE, insertGroupedTransaction, needsDueDate, resolveDueDate, UPLOADS_DIR } from "./lib/transactions.js";
 import { issueSession, peekSessionId, verifySession, SESSION_TTL_SECONDS } from "./lib/session.js";
 import { checkTenantRefs } from "./lib/tenant-refs.js";
 import { registerIntegrationRoutes } from "./integrations.js";
@@ -1106,15 +1106,20 @@ app.post("/api/transactions", authMiddleware, async (c) => {
   return c.json({ id, success: true }, 201);
 });
 
-// Parcelas (installments) ou repetição mensal (repeat) numa única transação SQL,
-// ligadas por group_id. Em "installments" amount é o TOTAL (centavos distribuídos sem perda);
-// em "repeat" amount é o valor de cada lançamento e cria count+1 registros.
+// Limite de repetições por frequência: 5 anos de meses ou 2 anos de semanas.
+const REPEAT_MAX: Record<RepeatFrequency, number> = { MONTHLY: 60, WEEKLY: 104 };
+
+// Parcelas (installments) ou repetição (repeat, por mês ou por semana) numa única transação SQL,
+// ligadas por group_id. Em "installments" amount é o TOTAL (centavos distribuídos sem perda; sempre mensal);
+// em "repeat" amount é o valor de cada lançamento e cria count+1 registros, um por mês (padrão) ou por semana
+// (frequency: "WEEKLY").
 app.post("/api/transactions/batch", authMiddleware, async (c) => {
   const tenantId = c.get("tenantId") as number;
   const body = await c.req.json();
   const base = body?.base ?? {};
   const mode = body?.mode;
   const count = parseInt(body?.count);
+  const frequency = body?.frequency ?? "MONTHLY";
   const { date, type, amount, home_id, category_id, employee_id, company_id, payment_method, status, description, notes, due_date, payment_date } = base;
 
   if (!date || !type || !amount || !home_id || !category_id || !payment_method) {
@@ -1123,7 +1128,13 @@ app.post("/api/transactions/batch", authMiddleware, async (c) => {
   if (mode !== "installments" && mode !== "repeat") {
     return c.json({ error: "mode deve ser 'installments' ou 'repeat'" }, 400);
   }
-  const max = mode === "installments" ? 48 : 60;
+  if (!isRepeatFrequency(frequency)) {
+    return c.json({ error: "frequency deve ser 'MONTHLY' ou 'WEEKLY'" }, 400);
+  }
+  if (mode === "installments" && frequency !== "MONTHLY") {
+    return c.json({ error: "Parcelas são sempre mensais" }, 400);
+  }
+  const max = mode === "installments" ? 48 : REPEAT_MAX[frequency];
   if (!Number.isFinite(count) || count < 1 || count > max) {
     return c.json({ error: `count deve estar entre 1 e ${max}` }, 400);
   }
@@ -1147,19 +1158,20 @@ app.post("/api/transactions/batch", authMiddleware, async (c) => {
     await client.query("BEGIN");
     const ids: number[] = [];
     for (let i = 0; i < records; i++) {
-      const { rows } = await client.query(
-        `INSERT INTO transactions (date, type, amount, home_id, category_id, employee_id, company_id, payment_method, status, description, notes, due_date, payment_date, tenant_id, group_id, group_index, group_count)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
-        [
-          addMonths(date, i), type, amounts[i], home_id, category_id, employee_id || null, company_id || null, payment_method,
-          i === 0 ? (status || "PENDING") : "PENDING",
-          description || null, notes || null,
-          firstDue ? addMonths(firstDue, i) : null,
-          i === 0 ? (payment_date || null) : null,
-          tenantId, groupId, i + 1, records,
-        ]
+      ids.push(
+        await insertGroupedTransaction(
+          client,
+          tenantId,
+          {
+            date: addInterval(date, frequency, i), type, amount: amounts[i], home_id, category_id, employee_id, company_id, payment_method,
+            status: i === 0 ? (status || "PENDING") : "PENDING",
+            description, notes,
+            due_date: firstDue ? addInterval(firstDue, frequency, i) : null,
+            payment_date: i === 0 ? payment_date : null,
+          },
+          { id: groupId, index: i + 1, count: records, frequency }
+        )
       );
-      ids.push(rows[0].id);
     }
     await client.query("COMMIT");
     return c.json({ ids, group_id: groupId, count: records, total: amounts.reduce((a, b) => a + b, 0) }, 201);
@@ -1213,7 +1225,7 @@ app.put("/api/transactions/:id", authMiddleware, async (c) => {
   try {
     await client.query("BEGIN");
     const { rows: curRows } = await client.query(
-      "SELECT group_id, group_index, date, due_date FROM transactions WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+      "SELECT group_id, group_index, group_frequency, date, due_date FROM transactions WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
       [id, tenantId]
     );
     if (!curRows[0]) {
@@ -1239,14 +1251,16 @@ app.put("/api/transactions/:id", authMiddleware, async (c) => {
         amount, type, home_id, category_id, employee_id: employee_id || null, company_id: company_id || null,
         payment_method, description: description || null, notes: notes || null,
       };
+      // Séries antigas não têm frequência gravada: são mensais.
+      const frequency: RepeatFrequency = cur.group_frequency === "WEEKLY" ? "WEEKLY" : "MONTHLY";
       for (const sib of siblings) {
         const sets: string[] = [];
         const params: unknown[] = [];
         for (const field of changed) {
           if (field === "date") {
-            params.push(addMonths(date, sib.group_index - cur.group_index));
+            params.push(addInterval(date, frequency, sib.group_index - cur.group_index));
           } else if (field === "due_date") {
-            params.push(dueResolved ? addMonths(dueResolved, sib.group_index - cur.group_index) : null);
+            params.push(dueResolved ? addInterval(dueResolved, frequency, sib.group_index - cur.group_index) : null);
           } else {
             params.push(values[field]);
           }
