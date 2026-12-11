@@ -4,13 +4,11 @@ import pool from "./db.js";
 import { encryptSecret } from "./lib/crypto.js";
 import { hasEnterprise, requireEnterprise } from "./lib/plan.js";
 import { phoneKey } from "./lib/phone.js";
-import { DEFAULT_MODEL, OpenAIError, getTenantAI, validateOpenAIKey } from "./ai/openai.js";
+import { DEFAULT_MODEL, MODELS, OpenAIError, getTenantAI, resolveModel, validateOpenAIKey } from "./ai/openai.js";
 import { parseExpense } from "./ai/parse-expense.js";
 import { NOTICE_DEFAULT_HOUR, NOTICE_MAX_HOUR, NOTICE_MIN_HOUR } from "./whatsapp/daily-notice.js";
 
 type Env = { Variables: { currentUser: { id: number; name: string; username: string; tenant_id: number }; tenantId: number } };
-
-const MODELS = ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"];
 
 /** Rotas de Configurações → IA e WhatsApp. Tudo, exceto /status, exige plano Enterprise. */
 export function registerIntegrationRoutes(app: Hono<Env>, authMiddleware: any) {
@@ -30,7 +28,7 @@ export function registerIntegrationRoutes(app: Hono<Env>, authMiddleware: any) {
       enterprise: true,
       models: MODELS,
       openai: integ.rows[0]
-        ? { configured: true, last4: integ.rows[0].openai_key_last4, model: integ.rows[0].openai_model || DEFAULT_MODEL }
+        ? { configured: true, last4: integ.rows[0].openai_key_last4, model: resolveModel(integ.rows[0].openai_model) }
         : { configured: false, last4: null, model: DEFAULT_MODEL },
       whatsapp: {
         number: process.env.WHATSAPP_DISPLAY_NUMBER || null,

@@ -37,7 +37,7 @@ export default function AiWhatsappCard() {
   const { confirm } = useAlert();
   const [status, setStatus] = useState<Status | null>(null);
   const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("gpt-4o-mini");
+  const [model, setModel] = useState("gpt-6-luna");
   const [phone, setPhone] = useState("");
   const [saving, setSaving] = useState(false);
   const [linking, setLinking] = useState(false);

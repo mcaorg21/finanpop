@@ -2,8 +2,13 @@ import pool from "../db.js";
 import { decryptSecret } from "../lib/crypto.js";
 
 const API = process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
-export const DEFAULT_MODEL = "gpt-4o-mini";
+/** Modelos de chat liberados em Configurações. Os anteriores (gpt-4o, gpt-4.1...) ficam obsoletos. */
+export const MODELS = ["gpt-6-luna"];
+export const DEFAULT_MODEL = "gpt-6-luna";
 export const TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe";
+
+/** Modelo gravado no banco → modelo em uso. Quem salvou um modelo que já saiu da lista passa para o padrão, sem migração. */
+export const resolveModel = (stored: string | null | undefined): string => (stored && MODELS.includes(stored) ? stored : DEFAULT_MODEL);
 
 export class OpenAIError extends Error {
   constructor(message: string, public status?: number) {
@@ -20,7 +25,7 @@ export interface TenantAI {
 export const getTenantAI = async (tenantId: number): Promise<TenantAI | null> => {
   const { rows } = await pool.query("SELECT openai_key_enc, openai_model FROM integrations WHERE tenant_id = $1", [tenantId]);
   if (!rows[0]?.openai_key_enc) return null;
-  return { apiKey: decryptSecret(rows[0].openai_key_enc), model: rows[0].openai_model || DEFAULT_MODEL };
+  return { apiKey: decryptSecret(rows[0].openai_key_enc), model: resolveModel(rows[0].openai_model) };
 };
 
 const fail = async (res: Response): Promise<never> => {
@@ -51,7 +56,9 @@ export const chatJson = async <T>(ai: TenantAI, messages: ChatMessage[], schemaN
     headers: { Authorization: `Bearer ${ai.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: ai.model,
-      temperature: 0,
+      // gpt-6-luna é modelo de raciocínio: sem `temperature` (a página do modelo não a documenta) e sem raciocínio extra,
+      // porque aqui a tarefa é extrair campos de um texto curto e a resposta precisa ser rápida no WhatsApp.
+      reasoning_effort: "none",
       messages,
       response_format: { type: "json_schema", json_schema: { name: schemaName, strict: true, schema } },
     }),
